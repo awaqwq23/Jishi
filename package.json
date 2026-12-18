@@ -25,14 +25,12 @@
   "overrides": {
     "sharp": "$sharp",
     "js-yaml": "4.3.2",
-    "miniflare@5.20261006.0-alpha": {
-      "sharp": "$sharp"
-    }
+    "tar": "8.0.2"
   },
   "dependencies": {
     "sharp": "0.35.5"
   },
   "devDependencies": {
-    "miniflare": "5.20261006.0-alpha"
+    "miniflare": "5.20261216.0"
   }
 }

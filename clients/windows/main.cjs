@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports */
 const { app, BrowserWindow, ipcMain, Menu, net, Notification, screen, session, shell, Tray } = require("electron");
 const { createSystemNotifier } = require('./system-notifier.cjs');
+const { createDesktopSettings } = require('./desktop-settings.cjs');
 const { installOfflineShell } = require('./offline-shell.cjs');
 const path = require("node:path");
 const fs = require('node:fs');
@@ -21,6 +22,7 @@ let mainWindow;
 let isQuitting = false;
 let updateDownloader;
 let systemNotifier;
+let desktop;
 const desktopNotifications = new Set();
 
 app.setAppUserModelId("cn.jishi.todo");
@@ -67,7 +69,7 @@ function createWindow(appUrl) {
     width: 1180, height: 780, minWidth: 760, minHeight: 560,
     backgroundColor: "#f4f0e8", title: "拾光记事",
     autoHideMenuBar: true,
-    show: !backgroundLaunch,
+    show: !backgroundLaunch || !tray,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.cjs") },
   });
   mainWindow = window;
@@ -82,9 +84,11 @@ function createWindow(appUrl) {
   }
   void window.loadURL(appUrl);
   window.on("close", (event) => {
-    if (isQuitting || !tray) return;
+    if (isQuitting) return;
     event.preventDefault();
-    window.hide();
+    if (desktop.settings.quitOnClose) setImmediate(quitApplication);
+    else if (tray) window.hide();
+    else window.minimize();
   });
   window.webContents.setWindowOpenHandler(({ url }) => {
     if (APP_ORIGINS.includes(new URL(url).origin)) return { action: "allow" };
@@ -92,23 +96,26 @@ function createWindow(appUrl) {
   });
 }
 
+function quitApplication() {
+  if (updateDownloader?.isActive()) {
+    mainWindow.show();
+    void showNativeNotification(mainWindow, "更新仍在下载", "下载完成并校验后才能完全退出。").catch(() => {});
+    return;
+  }
+  isQuitting = true;
+  app.quit();
+}
+
 async function installTray() {
   const icon = await app.getFileIcon(process.execPath, { size: "small" });
   tray = new Tray(icon);
-  tray.setToolTip("拾光记事 · 提醒在后台运行");
+  tray.setToolTip("拾光记事");
   const showWindow = () => { if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); mainWindow.focus(); } };
   tray.on("click", showWindow);
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "打开拾光记事", click: showWindow },
     { type: "separator" },
-    { label: "退出", click: () => {
-      if (updateDownloader?.isActive()) {
-        showWindow();
-        showNativeNotification(mainWindow, "更新仍在下载", "关闭窗口不会中断；下载完成并校验后才能完全退出。");
-        return;
-      }
-      isQuitting = true; app.quit();
-    } },
+    { label: "退出", click: quitApplication },
   ]));
 }
 
@@ -134,7 +141,6 @@ ipcMain.on("jishi:sync-reminders", (event, payload) => { if (isTrustedSender(eve
 ipcMain.on('jishi:clear-reminders', (event) => { if (isTrustedSender(event)) reminderStore?.clear(); });
 ipcMain.on('jishi:background-reminders', (event, enabled) => {
   if (!isTrustedSender(event) || typeof enabled !== 'boolean' || SMOKE_TEST) return;
-  if (process.platform === 'win32' && app.isPackaged) app.setLoginItemSettings({ openAtLogin: enabled, path: process.execPath, args: ['--background-reminders'] });
   if (!enabled) reminderStore?.clear();
 });
 ipcMain.handle("jishi:notification-permission", (event) => isTrustedSender(event) ? "granted" : "denied");
@@ -166,7 +172,20 @@ app.whenReady().then(async () => {
   }
   if (!SMOKE_TEST) installOfflineShell(session.defaultSession, APP_ORIGINS);
   if (!SMOKE_TEST) {
-    systemNotifier = createSystemNotifier({ Notification, fallback: showDesktopReminder, file: path.join(app.getPath('userData'), 'reminder-delivery.json') });
+    desktop = createDesktopSettings(app);
+    function checkDesktopSender(event) {
+      if (!isTrustedSender(event) || event.sender !== mainWindow?.webContents || event.senderFrame !== event.sender.mainFrame) throw new Error('Untrusted settings request');
+    }
+    ipcMain.handle('jishi:desktop-settings', (event, previouslyEnabled) => {
+      checkDesktopSender(event);
+      return desktop.read(previouslyEnabled);
+    });
+    ipcMain.handle('jishi:set-desktop-setting', (event, key, value) => {
+      checkDesktopSender(event);
+      if (key === 'autoStart' && !app.isPackaged) throw new Error('Startup requires an installed application');
+      return desktop.set(key, value);
+    });
+    systemNotifier = createSystemNotifier({ Notification, settings: desktop.settings, fallback: showDesktopReminder, file: path.join(app.getPath('userData'), 'reminder-delivery.json') });
     reminderStore = createReminderStore({ file: path.join(app.getPath('userData'), 'reminders.json'), notify: item => showNativeNotification(mainWindow, item.title, item.body, item.key) });
     reminderStore.restore();
     const deliver = () => { void reminderStore.tick().catch(() => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('jishi:reminder-error'); }); };
@@ -183,7 +202,7 @@ app.whenReady().then(async () => {
       shell.showItemInFolder(savePath);
     },
   });
-  try { await installTray(); } catch (error) { console.warn("Unable to create the system tray; closing the window will exit.", error); }
+  try { await installTray(); } catch (error) { console.warn("Unable to create the system tray; using the taskbar.", error); }
   await openWindow();
   void updateDownloader.resumePending();
   app.on("activate", () => mainWindow && !mainWindow.isDestroyed() ? (mainWindow.show(), mainWindow.focus()) : void openWindow());

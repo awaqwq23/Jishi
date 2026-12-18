@@ -45,7 +45,11 @@ const LOCAL_MEDIA_DB = "jishi-local-media-v1";
 const LOCAL_MEDIA_STORE = "backgrounds";
 
 type NativeReminder = { key: string; title: string; body: string; at: number };
+type DesktopSettings = { autoStart: boolean; quitOnClose: boolean; systemNotifications: boolean; desktopPopup: boolean };
+type DesktopKey = keyof DesktopSettings | "allNotifications";
 type NativeBridge = {
+  desktopSettings?: (previouslyEnabled: boolean) => Promise<DesktopSettings>;
+  setDesktopSetting?: (key: DesktopKey, value: boolean) => Promise<DesktopSettings>;
   setBackgroundReminders?: (enabled: boolean) => void;
   notify: (title: string, body: string, key: string) => void | string | Promise<boolean>;
   notificationDeliveryReceipts?: () => string;
@@ -632,7 +636,31 @@ export default function TodoApp() {
   const [saving, setSaving] = useState(false); const [notice, setNotice] = useState(""); const [error, setError] = useState("");
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [notificationEnabled, setNotificationEnabled] = useState(readNotificationsEnabled);
+  const [legacyEnabled, setNotificationEnabled] = useState(readNotificationsEnabled);
+  const desktopBridge = typeof window === "undefined" ? undefined : (window as Window & { JishiNative?: NativeBridge }).JishiNative;
+  const [desktop, setDesktop] = useState<DesktopSettings | null>(null);
+  const [desktopBusy, setDesktopBusy] = useState(false);
+  const desktopLoading = !!desktopBridge?.desktopSettings && !desktop;
+  const notificationEnabled = desktop ? desktop.systemNotifications || desktop.desktopPopup : legacyEnabled;
+  useEffect(() => {
+    if (!desktopBridge?.desktopSettings) return;
+    let active = true;
+    void desktopBridge.desktopSettings(readNotificationsEnabled()).then(value => {
+      if (active) setDesktop(value);
+    }).catch(() => { if (active) setError("无法读取电脑版设置，请重新打开拾光记事"); });
+    return () => { active = false; };
+  }, [desktopBridge]);
+  const changeDesktop = async (key: DesktopKey, value: boolean) => {
+    if (!desktopBridge?.setDesktopSetting || desktopBusy) return;
+    setDesktopBusy(true);
+    try {
+      const updated = await desktopBridge.setDesktopSetting(key, value);
+      setDesktop(updated);
+      localStorage.setItem(NOTIFICATION_KEY, String(updated.systemNotifications || updated.desktopPopup));
+    } catch {
+      setError(key === "autoStart" ? "自启动设置未生效，请检查 Windows 启动应用设置" : "电脑版设置保存失败，请重试");
+    } finally { setDesktopBusy(false); }
+  };
   const [reminderNotice, setReminderNotice] = useState<ReminderNotice | null>(null);
   useEffect(() => {
     const unavailable = () => setError("后台定时提醒下发失败；应用打开时仍会尝试发送系统通知，请检查通知权限或更新客户端。");
@@ -692,7 +720,7 @@ export default function TodoApp() {
   }, []);
   useEffect(() => {
     const native = (window as Window & { JishiNative?: NativeBridge }).JishiNative;
-    if (!data || !notificationEnabled) return;
+    if (!data || desktopLoading || !notificationEnabled) return;
     const check = () => {
       const now = Date.now();
       const sendOnce = (key: string, title: string, body: string) => {
@@ -720,7 +748,7 @@ export default function TodoApp() {
     const checkWhenVisible = () => { if (document.visibilityState === "visible") check(); };
     check(); const timer = window.setInterval(check, 1000); document.addEventListener("visibilitychange", checkWhenVisible); window.addEventListener("focus", check);
     return () => { window.clearInterval(timer); document.removeEventListener("visibilitychange", checkWhenVisible); window.removeEventListener("focus", check); };
-  }, [data, notificationEnabled]);
+  }, [data, desktopLoading, notificationEnabled]);
 
   useEffect(() => {
     if (section !== 'points' || !data?.user.id) return;
@@ -749,7 +777,7 @@ export default function TodoApp() {
   }, [notificationEnabled]);
   useEffect(() => {
     const native = (window as Window & { JishiNative?: NativeBridge }).JishiNative;
-    if (!data || !native?.syncReminders) return;
+    if (!data || desktopLoading || !native?.syncReminders) return;
     const sync = () => {
       const horizonDays = /JishiAndroid\/|JishiWindows\//i.test(navigator.userAgent) ? 366 : 21;
       native.setBackgroundReminders?.(notificationEnabled);
@@ -759,7 +787,7 @@ export default function TodoApp() {
     sync();
     const timer = window.setInterval(sync, 6 * 60 * 60_000);
     return () => window.clearInterval(timer);
-  }, [data, notificationEnabled]);
+  }, [data, desktopLoading, notificationEnabled]);
 
   const settings: SettingsShape = { ...normalizedAppearance(data?.user.settings), backgroundUrl: localBackgroundUrl || undefined };
   useEffect(() => { document.documentElement.dataset.theme = settings.theme; }, [settings.theme]);
@@ -783,6 +811,7 @@ export default function TodoApp() {
 
   const flash = (message: string) => { setNotice(message); window.setTimeout(() => setNotice(""), 2200); };
   const toggleNotifications = async () => {
+    if (desktopBridge?.desktopSettings) return changeDesktop("allNotifications", !notificationEnabled);
     if (notificationEnabled) {
       localStorage.setItem(NOTIFICATION_KEY, "false"); setNotificationEnabled(false);
       flash("提醒已关闭：本设备不会再弹出待办通知"); return;
@@ -806,6 +835,14 @@ export default function TodoApp() {
     } else flash("提醒未开启：请在系统设置中允许此应用发送通知");
   };
   const testNotifications = async () => {
+    if (desktop) {
+      if (!notificationEnabled) return;
+      try {
+        await showDeviceNotification("拾光记事测试提醒", "你已收到这台电脑的测试提醒。", `test:${Date.now()}`);
+        flash("已按当前设置发送测试提醒");
+      } catch { setError("测试提醒发送失败，请检查 Windows 通知设置"); }
+      return;
+    }
     if (!notificationEnabled) { await toggleNotifications(); return; }
     const message = { title: "拾光记事测试提醒", body: "这是一条系统通知。请在手机通知栏或电脑桌面查看。" };
     if (notificationsSupported()) {
@@ -906,7 +943,7 @@ export default function TodoApp() {
       {data.user.guest && <div className="offline-status" role="status"><span>游客模式：所有记录仅保存在本机，不会上传服务器。{syncStatus.issue && ` ${syncStatus.issue}`}</span><button className="text-button" onClick={exportLocalBackup}>备份本机记录</button><button className="text-button" onClick={() => setGuestSignup(true)}>注册并同步游客记录</button></div>}
       {!syncStatus.guest && (syncStatus.offline || syncStatus.issue) && <div className="offline-status" role="status"><span>{syncStatus.issue || '离线使用 · 内容保存在本机'}{syncStatus.pending ? ` · ${syncStatus.pending} 项待同步` : ''}</span><button className="text-button" onClick={exportLocalBackup}>备份本机内容</button><button className="text-button" onClick={() => void reconnect()}>重试同步</button></div>}
       {(section === "todos" || section === "trash") && <>
-        <header className="topbar"><div><span className="eyebrow">{section === "trash" ? "30 天内可恢复" : todayLabel}</span><h1>{section === "trash" ? "回收站" : statusFilter === "active" ? "今天，先做什么？" : "完成记录"}</h1></div><div className="top-actions"><button className="icon-button mobile-menu" aria-label="打开待办快捷菜单" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((value) => !value)}><Menu size={21} /></button>{mobileMenuOpen && <div className="mobile-quick-menu" role="menu"><button role="menuitem" onClick={() => { setSection("todos"); setStatusFilter("active"); setMobileMenuOpen(false); }}><LayoutList size={16} />未完成待办</button><button role="menuitem" onClick={() => { setSection("todos"); setStatusFilter("completed"); setMobileMenuOpen(false); }}><Check size={16} />已完成待办</button><button role="menuitem" onClick={() => { setSection("trash"); setMobileMenuOpen(false); }}><Trash2 size={16} />回收站</button><button role="menuitem" onClick={() => { setSection("settings"); setMobileMenuOpen(false); }}><Settings size={16} />设置</button></div>}<button className={`button notification-button ${notificationEnabled ? "enabled" : ""}`} aria-pressed={notificationEnabled} title={notificationEnabled ? "关闭本设备的消息栏提醒" : "开启本设备的消息栏提醒"} onClick={() => void toggleNotifications().catch((reason) => { setError(reason instanceof Error ? reason.message : "通知开启失败"); })}><Bell size={18} /><span>{notificationEnabled ? "提醒已开" : "提醒已关"}</span></button>{section !== "trash" && <button className="button primary" onClick={() => setEditor("new")}><Plus size={19} />新建待办</button>}</div></header>
+        <header className="topbar"><div><span className="eyebrow">{section === "trash" ? "30 天内可恢复" : todayLabel}</span><h1>{section === "trash" ? "回收站" : statusFilter === "active" ? "今天，先做什么？" : "完成记录"}</h1></div><div className="top-actions"><button className="icon-button mobile-menu" aria-label="打开待办快捷菜单" aria-expanded={mobileMenuOpen} onClick={() => setMobileMenuOpen((value) => !value)}><Menu size={21} /></button>{mobileMenuOpen && <div className="mobile-quick-menu" role="menu"><button role="menuitem" onClick={() => { setSection("todos"); setStatusFilter("active"); setMobileMenuOpen(false); }}><LayoutList size={16} />未完成待办</button><button role="menuitem" onClick={() => { setSection("todos"); setStatusFilter("completed"); setMobileMenuOpen(false); }}><Check size={16} />已完成待办</button><button role="menuitem" onClick={() => { setSection("trash"); setMobileMenuOpen(false); }}><Trash2 size={16} />回收站</button><button role="menuitem" onClick={() => { setSection("settings"); setMobileMenuOpen(false); }}><Settings size={16} />设置</button></div>}<button className={`button notification-button ${notificationEnabled ? "enabled" : ""}`} aria-pressed={notificationEnabled} disabled={desktopBusy || desktopLoading} title={desktop ? (notificationEnabled ? "关闭本机全部提醒" : "开启系统通知和软件弹窗") : notificationEnabled ? "关闭本设备的消息栏提醒" : "开启本设备的消息栏提醒"} onClick={() => void toggleNotifications().catch((reason) => { setError(reason instanceof Error ? reason.message : "通知开启失败"); })}><Bell size={18} /><span>{notificationEnabled ? "提醒已开" : "提醒已关"}</span></button>{section !== "trash" && <button className="button primary" onClick={() => setEditor("new")}><Plus size={19} />新建待办</button>}</div></header>
         {section !== "trash" && <div className="status-tabs"><button className={statusFilter === "active" ? "active" : ""} onClick={() => setStatusFilter("active")}>未完成 <span>{activeCount}</span></button><button className={statusFilter === "completed" ? "active" : ""} onClick={() => setStatusFilter("completed")}>已完成 <span>{data.todos.filter((todo) => todo.status === "completed").length}</span></button></div>}
         <div className="filter-row"><label className="search-box"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索标题、内容或备注" /><kbd>⌘ K</kbd></label><button className={`filter-button ${filtersOpen ? "active" : ""}`} onClick={() => setFiltersOpen((value) => !value)}><SlidersHorizontal size={18} />筛选</button></div>
         {filtersOpen && <div className="filter-panel"><label><span>分类</span><select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value)}><option value="">全部分类</option>{data.categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</select></label><label><span>重要程度</span><select value={priorityFilter} onChange={(event) => setPriorityFilter(event.target.value)}><option value="">全部程度</option>{Object.entries(priorityMeta).map(([key, meta]) => <option key={key} value={key}>{meta.label}</option>)}</select></label><label><span>截止范围</span><select value={dateFilter} onChange={(event) => setDateFilter(event.target.value)}><option value="all">全部时间</option><option value="today">今天截止</option><option value="week">7 天内</option><option value="overdue">已逾期</option></select></label><button className="text-button" onClick={() => { setCategoryFilter(""); setPriorityFilter(""); setDateFilter("all"); }}><RotateCcw size={15} />重置</button></div>}
@@ -915,7 +952,7 @@ export default function TodoApp() {
       {section === "routines" && <ScheduleBoard items={data.schedules} records={data.scheduleRecords} cardOpacity={settings.cardOpacity} acrylic={settings.acrylic} onCreate={createSchedule} onUpdate={updateSchedule} onComplete={completeSchedule} onDeleteForever={deleteScheduleForever} />}
       {section === "points" && data.points && <PointsBoard userId={data.user.id} value={data.points} request={(path, method, body) => api<PointsData>(path, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) })} onChange={points => setData(old => old ? { ...old, points } : old)} />}
       {section === "diary" && <DiaryBoard entries={data.diaryEntries} onSave={saveDiary} guest={data.user.guest} />}
-      {(section === "mine" || section === "settings") && <ProfileSettings data={data} settings={settings} section={section} onGuestRegister={() => setGuestSignup(true)} notificationEnabled={notificationEnabled} onToggleNotifications={toggleNotifications} onTestNotifications={testNotifications} onSection={setSection} onSaveProfile={saveProfile} onSaveAppearance={saveAppearance} onPreviewSettings={previewSettings} onUpload={uploadImage} onRemoveBackground={removeBackground} onReload={load} setData={setData} flash={flash} />}
+      {(section === "mine" || section === "settings") && <ProfileSettings desktopControls={desktopBridge?.desktopSettings && <DesktopControls value={desktop} busy={desktopBusy} change={changeDesktop} test={testNotifications} />} data={data} settings={settings} section={section} onGuestRegister={() => setGuestSignup(true)} notificationEnabled={notificationEnabled} onToggleNotifications={toggleNotifications} onTestNotifications={testNotifications} onSection={setSection} onSaveProfile={saveProfile} onSaveAppearance={saveAppearance} onPreviewSettings={previewSettings} onUpload={uploadImage} onRemoveBackground={removeBackground} onReload={load} setData={setData} flash={flash} />}
       {selected && <DetailPanel todo={selected} category={selected.categoryId ? categoryMap.get(selected.categoryId) : undefined} preset={selected.reminderPresetId ? presetMap.get(selected.reminderPresetId) : undefined} onClose={() => setSelectedId(null)} onEdit={() => setEditor(selected)} onStatus={(status) => void mutateTodo(selected.id, { status })} onDeleteForever={() => void deleteForever(selected)} />}
     </main>
 
@@ -946,8 +983,40 @@ function PresetSettingRow({ preset, canDelete, onSave, onDelete }: { preset: Pre
   return <div className="manage-row preset"><input aria-label={`${preset.name}提醒组名称`} value={name} maxLength={20} onChange={(event) => setName(event.target.value)} /><ReminderOffsetsEditor value={offsets} onChange={setOffsets} compact /><button className="button secondary compact" disabled={busy || !name.trim() || !offsets.length} onClick={() => void run(() => onSave(preset.id, { name, offsets }))}>保存</button><button className="icon-button danger-quiet" disabled={busy || !canDelete} title={canDelete ? "删除提醒组" : "至少保留一个提醒组"} onClick={() => void run(() => onDelete(preset.id))}><Trash2 size={17} /></button>{preset.isDefault ? <small className="default-badge">默认</small> : null}{error && <small className="row-error">{error}</small>}</div>;
 }
 
-function ProfileSettings({ data, settings, section, onGuestRegister, notificationEnabled, onToggleNotifications, onTestNotifications, onSection, onSaveProfile, onSaveAppearance, onPreviewSettings, onUpload, onRemoveBackground, onReload, setData, flash }: {
-  data: Bootstrap; settings: SettingsShape; section: "mine" | "settings"; notificationEnabled: boolean;
+function DesktopControls({ value, busy, change, test }: {
+  value: DesktopSettings | null; busy: boolean;
+  change: (key: DesktopKey, value: boolean) => Promise<void>; test: () => Promise<void>;
+}) {
+  if (!value) return <section className="settings-card">正在读取电脑版设置…</section>;
+  const toggle = (key: keyof DesktopSettings, label: string, hint: string) => (
+    <div className="setting-line">
+      <div><strong>{label}</strong><small>{hint}</small></div>
+      <button type="button" role="switch" aria-label={label} aria-checked={value[key]} disabled={busy}
+        className={value[key] ? "switch on" : "switch"} onClick={() => void change(key, !value[key])}><span /></button>
+    </div>
+  );
+  const enabled = value.systemNotifications || value.desktopPopup;
+  return <section className="settings-card">
+    <div className="settings-title"><Settings size={20} /><div><h2>电脑版设置</h2><p>仅对这台电脑生效</p></div></div>
+    {toggle("autoStart", "开机自启动", "登录 Windows 后在后台启动拾光记事")}
+    <label className="setting-line">
+      <span><strong>点击关闭按钮 × 时</strong><small>{value.quitOnClose ? "退出后，重新打开软件才能收到提醒" : "后台继续运行，可从系统托盘打开或退出"}</small></span>
+      <select aria-label="点击关闭按钮 × 时" value={value.quitOnClose ? "quit" : "tray"} disabled={busy}
+        onChange={event => void change("quitOnClose", event.target.value === "quit")}>
+        <option value="tray">最小化到系统托盘</option><option value="quit">彻底退出</option>
+      </select>
+    </label>
+    {toggle("systemNotifications", "Windows 系统通知", "通过 Windows 通知中心提醒")}
+    {toggle("desktopPopup", "软件弹窗提醒", "在桌面右下角显示拾光记事弹窗")}
+    <div className="notification-actions">
+      <button className="button secondary" disabled={busy || !enabled} onClick={() => void test()}>发送测试提醒</button>
+      <small>{enabled ? "两种提醒可同时开启，也可只选一种。" : "开启任意一种提醒后即可测试。"}</small>
+    </div>
+  </section>;
+}
+
+function ProfileSettings({ desktopControls, data, settings, section, onGuestRegister, notificationEnabled, onToggleNotifications, onTestNotifications, onSection, onSaveProfile, onSaveAppearance, onPreviewSettings, onUpload, onRemoveBackground, onReload, setData, flash }: {
+  desktopControls?: React.ReactNode; data: Bootstrap; settings: SettingsShape; section: "mine" | "settings"; notificationEnabled: boolean;
   onGuestRegister: () => void; onToggleNotifications: () => Promise<void>; onTestNotifications: () => Promise<void>; onSection: (value: Section) => void;
   onSaveProfile: (patch: { name?: string; avatarUrl?: string }) => Promise<void>;
   onSaveAppearance: (settings: SettingsShape) => Promise<void>;
@@ -1029,7 +1098,7 @@ function ProfileSettings({ data, settings, section, onGuestRegister, notificatio
       <div className="background-picker">{settings.backgroundUrl ? <div className={`background-preview ${settings.backgroundAcrylic ? "acrylic" : ""}`} role="img" aria-label="当前自定义背景预览" style={{ backgroundImage: `linear-gradient(rgb(244 240 232 / ${1 - settings.backgroundOpacity / 100})), url(${settings.backgroundUrl})` }} /> : <div className="background-empty"><ImagePlus size={24} /><span>还没有本机背景</span></div>}<div className="background-actions"><label className={`upload-button ${backgroundBusy ? "disabled" : ""}`} aria-label={settings.backgroundUrl ? "更换背景图片" : "选择背景图片"}><Crop size={18} />{settings.backgroundUrl ? "更换并裁选图片" : "选择并裁选图片"}<input aria-label="选择背景图片" type="file" accept="image/jpeg,image/png,image/webp,image/gif" disabled={backgroundBusy} onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) chooseImage(file, "background"); }} /></label>{settings.backgroundUrl && <button className="button secondary background-remove" disabled={backgroundBusy} onClick={() => void clearBackground()}><Trash2 size={17} />移除背景</button>}</div><small className="background-hint">支持 JPEG、PNG、WebP、GIF，最大 5MB；裁选后以固定比例等比保存到本机</small>{backgroundError && <p className="background-error" role="alert">{backgroundError}</p>}</div>
     </section>
     <section className="settings-card"><div className="settings-title"><Filter size={20} /><div><h2>待办分类</h2><p>系统自带分类也可以修改名称和颜色；至少保留一个分类</p></div></div><div className="manage-list">{data.categories.map((category) => <CategorySettingRow key={category.id} category={category} canDelete={data.categories.length > 1} onSave={updateCategory} onDelete={deleteCategory} />)}</div><div className="inline-form"><input value={categoryName} maxLength={12} onChange={(event) => setCategoryName(event.target.value)} placeholder="新增分类，如：游戏" /><button className="button secondary" disabled={!categoryName.trim()} onClick={() => void addCategory()}><Plus size={17} />添加</button></div></section>
-    <section className="settings-card"><div className="settings-title"><Bell size={20} /><div><h2>本设备弹窗与系统通知</h2><p>{notificationDescription}</p></div></div><div className="setting-line"><div><strong>{notificationEnabled ? "本设备提醒已开启" : "本设备提醒已关闭"}</strong><small>{notificationsSupported() ? notificationEnabled ? "可点击测试，确认系统通知没有被设备拦截" : "开启时会申请本设备所需的通知权限" : "当前浏览器不支持系统通知，但仍可使用页面内提醒"}</small></div><button role="switch" aria-checked={notificationEnabled} className={`switch ${notificationEnabled ? "on" : ""}`} onClick={() => void onToggleNotifications()}><span /></button></div><div className="notification-actions"><button className="button secondary" onClick={() => void onTestNotifications()}>发送测试提醒</button><small>主页面右上角“提醒”按钮与此开关只控制当前电脑或手机，不影响其他设备。</small></div></section>
+    {desktopControls || <section className="settings-card"><div className="settings-title"><Bell size={20} /><div><h2>本设备弹窗与系统通知</h2><p>{notificationDescription}</p></div></div><div className="setting-line"><div><strong>{notificationEnabled ? "本设备提醒已开启" : "本设备提醒已关闭"}</strong><small>{notificationsSupported() ? notificationEnabled ? "可点击测试，确认系统通知没有被设备拦截" : "开启时会申请本设备所需的通知权限" : "当前浏览器不支持系统通知，但仍可使用页面内提醒"}</small></div><button role="switch" aria-checked={notificationEnabled} className={`switch ${notificationEnabled ? "on" : ""}`} onClick={() => void onToggleNotifications()}><span /></button></div><div className="notification-actions"><button className="button secondary" onClick={() => void onTestNotifications()}>发送测试提醒</button><small>主页面右上角“提醒”按钮与此开关只控制当前电脑或手机，不影响其他设备。</small></div></section>}
     <section className="settings-card"><div className="settings-title"><Bell size={20} /><div><h2>自定义提示时间</h2><p>每个时间点都可单独选择天、小时或分钟，最多设置 8 个</p></div></div><div className="manage-list">{data.reminderPresets.map((preset) => <PresetSettingRow key={preset.id} preset={preset} canDelete={data.reminderPresets.length > 1} onSave={updatePreset} onDelete={deletePreset} />)}</div><div className="new-preset"><input value={presetName} maxLength={20} onChange={(event) => setPresetName(event.target.value)} placeholder="提醒组名称，如：考试" /><ReminderOffsetsEditor value={newOffsets} onChange={setNewOffsets} /><button className="button secondary" disabled={!presetName.trim() || !newOffsets.length} onClick={() => void addPreset()}><Plus size={17} />添加提醒组</button></div></section>
     <section className="settings-card"><div className="settings-title"><Download size={20} /><div><h2>数据导入与导出</h2><p>账户配置不包含密码；本机外观和背景不会上传或导出</p></div></div><div className="data-transfer-list">{([{ key: "config", label: "账户配置" }, { key: "todos", label: "待办" }, { key: "schedules", label: "定期任务" }, { key: "diary", label: "日记" }] as const).map((item) => <div className="data-transfer-row" key={item.key}><strong>{item.label}</strong><div><button className="button secondary compact" onClick={() => void exportSection(item.key, "json").catch((reason) => setDataError(reason instanceof Error ? reason.message : "导出失败"))}><FileJson size={15} />JSON</button><button className="button secondary compact" onClick={() => void exportSection(item.key, "md").catch((reason) => setDataError(reason instanceof Error ? reason.message : "导出失败"))}><FileText size={15} />MD</button><label className="button secondary compact data-import"><Upload size={15} />导入 JSON<input type="file" accept="application/json,.json" onChange={(event) => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void importSection(item.key, file).catch((reason) => setDataError(reason instanceof Error ? reason.message : "导入失败")); }} /></label></div></div>)}</div>{dataError && <p className="background-error" role="alert">{dataError}</p>}<small className="input-hint data-warning">导入前会再次确认，并替换当前账户中对应模块的数据；建议先导出 JSON 备份。</small></section>
   </div>{cropModal}</>;

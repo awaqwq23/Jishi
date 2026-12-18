@@ -1,6 +1,6 @@
 {
   "name": "@jishi/windows",
-  "version": "0.4.12",
+  "version": "0.4.13",
   "description": "拾光记事多用户待办 Windows 客户端",
   "author": "Jishi",
   "private": true,
@@ -12,7 +12,7 @@
     "prebuild": "node ../../scripts/prepare-offline-shell.mjs windows"
   },
   "devDependencies": {
-    "electron": "43.7.9",
+    "electron": "43.10.1",
     "electron-builder": "26.15.3"
   },
   "build": {
@@ -23,6 +23,7 @@
     },
     "files": [
       "main.cjs",
+      "desktop-settings.cjs",
       "preload.cjs",
       "host-resolver.cjs",
       "update-downloader.cjs",

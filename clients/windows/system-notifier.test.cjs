@@ -56,3 +56,50 @@ test('Windows shows a desktop popup even after toast acceptance and retries fail
   await createSystemNotifier(options).notify(item);
   assert.equal(calls, 2);
 });
+
+test('desktop settings migrate once and never change Windows startup when toggling reminders', t => {
+  const { createDesktopSettings } = require('./desktop-settings.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jishi-prefs-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  let startup = true;
+  const app = {
+    getPath: () => dir,
+    getLoginItemSettings: () => ({ openAtLogin: startup, executableWillLaunchAtLogin: startup }),
+    setLoginItemSettings: options => {
+      assert.deepEqual(options.args, ['--background-reminders']);
+      startup = options.openAtLogin;
+    },
+  };
+  const prefs = createDesktopSettings(app);
+  assert.deepEqual(prefs.read(false), { autoStart: true, quitOnClose: false, systemNotifications: false, desktopPopup: false });
+  prefs.set('quitOnClose', true);
+  prefs.set('desktopPopup', true);
+  assert.equal(startup, true);
+  prefs.set('autoStart', false);
+  assert.deepEqual(createDesktopSettings(app).read(true), { autoStart: false, quitOnClose: true, systemNotifications: false, desktopPopup: true });
+  assert.throws(() => prefs.set('autoStart', 'false'));
+  assert.throws(() => prefs.set('path', true));
+});
+
+test('a disabled Windows channel stays silent even if the selected channel fails', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jishi-channels-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const shown = [];
+  class Notification extends EventEmitter {
+    static isSupported() { return true; }
+    show() { shown.push('system'); this.emit(fail ? 'failed' : 'show'); }
+    close() {}
+  }
+  let fail = false;
+  const settings = { systemNotifications: true, desktopPopup: false };
+  const service = createSystemNotifier({ settings, Notification, file: path.join(dir, 'receipt.json'), fallback: () => shown.push('popup') });
+  const send = key => service.notify({ key, title: 'task', body: 'due' });
+  await send('system');
+  fail = true;
+  await assert.rejects(send('failed'));
+  settings.systemNotifications = false;
+  await send('silent');
+  settings.desktopPopup = true;
+  await send('popup');
+  assert.deepEqual(shown, ['system', 'system', 'popup']);
+});
