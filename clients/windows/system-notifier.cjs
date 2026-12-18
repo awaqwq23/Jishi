@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-function createSystemNotifier({ Notification, fallback, file, timeout = 5000, clock = Date.now, desktopPopup = process.platform === 'win32' }) {
+function createSystemNotifier({ Notification, fallback, file, timeout = 5000, clock = Date.now, desktopPopup = process.platform === 'win32', settings }) {
   const retained = new Set(), pending = new Map();
   let delivered = {};
   try { delivered = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* First launch. */ }
@@ -16,11 +16,11 @@ function createSystemNotifier({ Notification, fallback, file, timeout = 5000, cl
     if (Object.hasOwn(delivered, item.key)) return Promise.resolve(true);
     if (pending.has(item.key)) return pending.get(item.key);
     const operation = (async () => {
-      let desktopShown = false;
-      const showDesktop = async () => { await fallback(item, onClick); desktopShown = true; };
-      if (!Notification.isSupported()) {
-        await showDesktop();
-      } else {
+      const useSystem = settings?.systemNotifications ?? true;
+      const usePopup = settings?.desktopPopup ?? desktopPopup;
+      if (!useSystem && !usePopup) return true;
+      let accepted = false;
+      if (useSystem && Notification.isSupported()) {
         await new Promise((resolve, reject) => {
           const notification = new Notification({ title: item.title.slice(0, 120), body: item.body.slice(0, 500), silent: false, timeoutType: 'never' });
           retained.add(notification);
@@ -37,10 +37,12 @@ function createSystemNotifier({ Notification, fallback, file, timeout = 5000, cl
           notification.once('close', () => retained.delete(notification));
           notification.once('click', () => { retained.delete(notification); onClick(); });
           try { notification.show(); } catch (error) { finish(error); }
-        }).catch(() => showDesktop());
+        }).then(() => { accepted = true; }, error => {
+          if (settings && !settings.desktopPopup) throw error;
+        });
       }
-      // Keep a visible desktop reminder even when Windows suppresses toast banners.
-      if (desktopPopup && !desktopShown) await showDesktop();
+      if (settings ? settings.desktopPopup : (usePopup || !accepted)) await fallback(item, onClick);
+      else if (!accepted) throw new Error('System notifications unavailable');
       remember(item.key);
       return true;
     })().finally(() => pending.delete(item.key));

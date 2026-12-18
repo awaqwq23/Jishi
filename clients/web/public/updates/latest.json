@@ -1,26 +1,26 @@
 {
   "schemaVersion": 1,
   "required": true,
-  "releaseId": "web-0423ab0c27442b7b",
-  "webBuild": "0423ab0c27442b7b6fe7d80d5ea8d138f59c098db7ab1c18c0d40fbd3dc0d7d9",
-  "publishedAt": "2026-10-23T02:52:20.837Z",
+  "releaseId": "web-498e2790c4c11af3",
+  "webBuild": "498e2790c4c11af30aed91da30696b381133a2b7ab82e9e70475950b66f26fe1",
+  "publishedAt": "2026-12-18T17:29:06.052Z",
   "notes": [
-    "日记正常自动保存不再闪动同步提示",
-    "修复 Windows 到时提醒丢失，并显示独立桌面弹窗"
+    "电脑版可单独设置开机自启动，点击 × 可选最小化到系统托盘或彻底退出",
+    "Windows 系统通知和软件弹窗可分别开启或关闭"
   ],
   "clients": {
     "windows": {
-      "version": "0.4.12",
-      "downloadUrl": "https://awaqwq233.com/note/downloads/Jishi-Windows-Setup-0.4.12.exe",
-      "githubUrl": "https://github.com/awaqwq23/Jishi/releases/download/clients-v0.4.12-a0.4.7/Jishi-Windows-Setup-0.4.12.exe",
-      "sha256": "DA8EFCD7E1ED577585DBACC8A4E2AB15AE44F8B6670E6B394FF5E5C4F13E1DF5",
-      "size": 112529364,
+      "version": "0.4.13",
+      "downloadUrl": "https://awaqwq233.com/note/downloads/Jishi-Windows-Setup-0.4.13.exe",
+      "githubUrl": "https://github.com/awaqwq23/Jishi/releases/download/clients-v0.4.13-a0.4.7/Jishi-Windows-Setup-0.4.13.exe",
+      "sha256": "44EEABA0F7BE5999861B35C52BEB3A296EC3196D2F475BC43B2C99024A44450A",
+      "size": 112858598,
       "required": true
     },
     "android": {
       "version": "0.4.7",
       "downloadUrl": "https://awaqwq233.com/note/downloads/Jishi-Android-0.4.7.apk",
-      "githubUrl": "https://github.com/awaqwq23/Jishi/releases/download/clients-v0.4.12-a0.4.7/Jishi-Android-0.4.7.apk",
+      "githubUrl": "https://github.com/awaqwq23/Jishi/releases/download/clients-v0.4.13-a0.4.7/Jishi-Android-0.4.7.apk",
       "sha256": "2C238D4F4D346F613D77E008A626EF46A98F5F70FEC6F3E84F089FFF2C0FA8E2",
       "size": 4069317,
       "required": true,

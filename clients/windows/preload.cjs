@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
 contextBridge.exposeInMainWorld("JishiNative", {
+  desktopSettings(previouslyEnabled) { return ipcRenderer.invoke('jishi:desktop-settings', previouslyEnabled); },
+  setDesktopSetting(key, value) { return ipcRenderer.invoke('jishi:set-desktop-setting', key, value); },
   notificationDeliveryReceipts() { return 'supported'; },
   setBackgroundReminders(enabled) { ipcRenderer.send('jishi:background-reminders', !!enabled); },
   notify(title, body, key) {
